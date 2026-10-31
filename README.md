@@ -173,3 +173,28 @@ subscription. True **tick-level data** (every individual trade and quote)
 requires a paid feed — e.g. Polygon.io, Databento, Alpaca, or IEX Cloud. If
 you later get an API key for one of those, `collect.py` is the single place to
 plug it in; the per-day-file layout works the same for tick data.
+
+## Dropbox mirror
+
+[`dropbox_sync.py`](dropbox_sync.py) mirrors the collected data to Dropbox on its own hourly schedule (`dropbox.yml`, separate from the three collectors),
+so the archive also exists outside git. GitHub measures a repository by its
+whole history, so a file rewritten on every poll stores a fresh blob each time;
+Dropbox charges for a file once however often it is overwritten. That matters most here: the 547 MB of gzipped ticks in `data/ticks/` is exactly what git cannot delta-compress, and what puts this repository at ~3.5 GB of the 5 GB hard limit. A Dropbox copy of them is the precondition for running [`archive_ticks.py`](archive_ticks.py) safely. The first mirror run carries ~550 MB; later runs send only the CSVs that moved, because the tick files never change once written.
+
+```bash
+python dropbox_sync.py --dry-run          # what would upload
+python dropbox_sync.py --src . --glob "data/**/*" --dest /SPCX_data
+```
+
+Unchanged files are skipped - Dropbox publishes a `content_hash` per file,
+which the script recomputes locally (sha256 over the concatenated sha256 of
+4 MiB blocks) and compares first - so a run with nothing new transfers nothing.
+
+Authorization is a one-time step: run [`dropbox_auth.py`](dropbox_auth.py)
+`--gh-secrets`, which takes an app key and secret, walks the OAuth code
+exchange, and stores `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET` and
+`DROPBOX_REFRESH_TOKEN` as Actions secrets. The workflow tests for those three
+on each run and mirrors as soon as they exist, so there is nothing else to
+switch on. Use an **App folder** app: its paths are sandboxed under
+`/Apps/<AppName>/`, which both keeps it away from the rest of the Dropbox and
+sidesteps a team account's unwritable root.

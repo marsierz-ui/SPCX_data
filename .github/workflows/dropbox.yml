@@ -1,0 +1,70 @@
+name: Mirror to Dropbox
+
+# SPCX_data has three collectors - perp.yml, stock.yml and yahoo.yml - so the
+# mirror is a workflow of its own rather than the same step repeated in each.
+# It uploads whatever is committed to data/, and uploads are content-hash
+# gated, so running on an independent schedule costs nothing when nothing has
+# changed.
+#
+# The first run transfers ~550 MB, nearly all of it data/ticks. Those gzipped
+# tick files never change once written, so every later run sends only the perp
+# and 1min CSVs that actually moved - a few MB. That asymmetry is the point:
+# the ticks are what git cannot delta-compress and what makes this repository
+# 3.5 GB against GitHub's 5 GB hard limit, and a Dropbox copy of them is what
+# makes archive_ticks.py safe to run.
+
+on:
+  schedule:
+    # Hourly, off the top of the hour to miss the scheduler's busiest minute.
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read            # this one only reads the tree; it commits nothing
+
+concurrency:
+  group: mirror-dropbox
+  cancel-in-progress: false  # never interrupt an upload in flight
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45       # the first run carries ~550 MB
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # No pip install: dropbox_sync.py is standard library only.
+
+      # The `secrets` context is not readable from a step's `if:`, only from
+      # `run:` and `env:`. So presence is tested here and carried out as an
+      # ordinary step output: the mirror turns itself on the moment the three
+      # secrets exist, and stays quiet until then, with no workflow edit either
+      # way.
+      - name: Check for Dropbox credentials
+        id: dbx
+        env:
+          KEY: ${{ secrets.DROPBOX_APP_KEY }}
+          SECRET: ${{ secrets.DROPBOX_APP_SECRET }}
+          REFRESH: ${{ secrets.DROPBOX_REFRESH_TOKEN }}
+        run: |
+          if [ -n "$KEY" ] && [ -n "$SECRET" ] && [ -n "$REFRESH" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Dropbox secrets are not set, skipping the mirror. Run dropbox_auth.py --gh-secrets to enable it."
+          fi
+
+      # Uploads are content-hash gated, so a run with nothing new transfers
+      # nothing and costs one metadata call per file.
+      - name: Mirror to Dropbox
+        if: steps.dbx.outputs.ready == 'true'
+        env:
+          DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+          DROPBOX_APP_SECRET: ${{ secrets.DROPBOX_APP_SECRET }}
+          DROPBOX_REFRESH_TOKEN: ${{ secrets.DROPBOX_REFRESH_TOKEN }}
+          DEST: ${{ vars.DROPBOX_DEST || '/SPCX_data' }}
+        run: python dropbox_sync.py --src . --glob "data/**/*" --dest "$DEST"
