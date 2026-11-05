@@ -221,8 +221,9 @@ def merge_bars_into_file(bars: pd.DataFrame) -> int:
     well under GitHub's 100 MB/file cap for many years, unlike the tick data."""
     BARS_FILE.parent.mkdir(parents=True, exist_ok=True)
     if BARS_FILE.exists():
-        existing = pd.read_csv(BARS_FILE, index_col="timestamp", parse_dates=True)
-        existing.index = pd.DatetimeIndex(existing.index).tz_convert(MARKET_TZ)
+        existing = pd.read_csv(BARS_FILE, index_col="timestamp")
+        # The file spans EDT (-04:00) and EST (-05:00) offsets; parse via UTC.
+        existing.index = pd.to_datetime(existing.index, utc=True).tz_convert(MARKET_TZ)
         before = len(existing)
         # keep="last" so freshly fetched bars overwrite earlier partial bars
         merged = pd.concat([existing, bars])
